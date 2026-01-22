@@ -34,6 +34,5 @@ COPY . /app
 RUN python3 modules/setup_translation_gpu_cpp.py build_ext --inplace
 
 # 5. Default Command
-# When the container starts, it will default to running the main script.
-# You can override this with arguments (e.g., --data-path ...)
-ENTRYPOINT ["python3", "main.py"]
+# Start a bash shell so the user can connect via VS Code or run commands manually.
+ENTRYPOINT ["/bin/bash"]

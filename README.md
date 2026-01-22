@@ -26,21 +26,34 @@ This project implements a robust pipeline for detecting and tracking moving targ
     cd ATR-VMD
     ```
 
-2.  **Option A: Run with Docker (Easiest & Recommended)**
+2.  **Option A: Run with Docker (Recommended Development Flow)**
 
-    This method isolates dependencies and uses the official NVIDIA L4T container.
+    This method isolates dependencies and uses the official NVIDIA L4T container. It starts a development shell where you can run code interactively or attach VS Code.
 
     ```bash
     # 1. Allow the script to run
     chmod +x docker_run.sh
 
-    # 2. Build and Run
-    # You can pass arguments directly to main.py through the script
-    ./docker_run.sh --data-path /app/data/my_video.mp4 --out-dir /app/results
+    # 2. Build and Start Container
+    ./docker_run.sh
     ```
 
-    *   **Data:** Place your videos in the `./data` folder on your host machine. They will appear at `/app/data` inside the container.
-    *   **Results:** Output files will appear in the `./results` folder on your host machine.
+    **This will:**
+    *   Build the image with all dependencies and VPI support.
+    *   Mount your current source code directory to `/app`.
+    *   Mount `./data` and `./results` for file access.
+    *   Drop you into a `bash` shell inside the container.
+
+    **Running the code:**
+    Once inside the container shell:
+    ```bash
+    python3 main.py --data-path data/your_video.mp4 --out-dir results
+    ```
+
+    **Using VS Code:**
+    *   Install the "Dev Containers" extension in VS Code.
+    *   Run `./docker_run.sh` to start the container.
+    *   In VS Code, select "Attach to Running Container" and choose `atr-vmd-jetson`.
 
 3.  **Option B: Native Setup on Jetson**
 
@@ -65,8 +78,8 @@ This project implements a robust pipeline for detecting and tracking moving targ
 By default, the system is configured to use SIFT for homography registration. If you have run the setup script or use Docker on a Jetson, it will automatically use the hardware-accelerated VPI path.
 
 ```bash
-# If running natively:
-python3 main.py --data-path /path/to/your/video.mp4 --out-dir ./results
+# Example command inside Docker or Native:
+python3 main.py --data-path /app/data/my_video.mp4 --out-dir /app/results
 ```
 
 **Key Arguments:**

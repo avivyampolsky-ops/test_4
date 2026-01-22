@@ -14,23 +14,25 @@ sudo docker build -t $IMAGE_NAME -f Dockerfile.jetson .
 
 # 2. Run the Container
 echo "[2/2] Running container..."
-echo "      - Mounting current directory to /app/output (for results)"
+echo "      - Mounting results and data folders"
 echo "      - Using --runtime nvidia (Access to GPU/VPI)"
+echo "      - Starting interactive shell (bash)"
 
 # Create a directory for results if it doesn't exist to mount it safely
 mkdir -p results
+mkdir -p data
 
-# We mount the current directory so you can edit files on host if needed,
-# BUT the Dockerfile copied code into /app.
-# To keep it simple: we run the image we just built.
-# We map ./results on host to /app/results in container so output is saved.
-# We also pass through any arguments given to this script (e.g. --data-path)
+# We run the image interactively (-it).
+# We map host directories to container directories for persistence.
+# We map the current source code directory to /app so changes on host reflected immediately (optional, but good for dev).
+# Using --network host is convenient for some dev tools.
 
 sudo docker run --runtime nvidia -it --rm \
     --network host \
+    -v "$(pwd):/app" \
     -v "$(pwd)/results:/app/results" \
     -v "$(pwd)/data:/app/data" \
-    $IMAGE_NAME "$@"
+    $IMAGE_NAME
 
 echo "========================================"
 echo "Container finished."

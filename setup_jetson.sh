@@ -18,8 +18,10 @@ sudo apt-get install -y \
 # Note: We do NOT install opencv-python via pip because we want to use the
 # system OpenCV (installed via apt) which has CUDA/VPI support enabled on JetPack.
 echo "[2/4] Installing Python libraries..."
-pip3 install --upgrade pip
-pip3 install numpy tqdm pybind11 setuptools
+# On JetPack 6 (Ubuntu 22.04), we need --break-system-packages or use a venv.
+# Since this is a dedicated Jetson setup script, we force install.
+pip3 install --upgrade pip --break-system-packages
+pip3 install numpy tqdm pybind11 setuptools --break-system-packages
 
 # 3. Verify VPI Installation
 echo "[3/4] Checking for NVIDIA VPI..."

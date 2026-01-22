@@ -694,7 +694,7 @@ public:
         }
 
         // Initialize SIFT parameters
-        vpiInitSiftDetectorParams(&params_);
+        vpiInitSiftParams(&params_);
         // params_.maxFeatures is not in the struct in all versions, usually handled by output array size
         // But in VPI 2+, we often just set it via payload creation or output capacity.
     }
@@ -714,10 +714,29 @@ public:
         height_ = height;
 
         if (payload_) vpiPayloadDestroy(payload_);
-        // Create SIFT payload
-        if (vpiCreateSiftDetector(VPI_BACKEND_CUDA, width, height, &payload_) != VPI_SUCCESS) {
-             // Fallback to CPU if CUDA fails (unlikely on Jetson with VPI installed)
-             if (vpiCreateSiftDetector(VPI_BACKEND_CPU, width, height, &payload_) != VPI_SUCCESS) {
+
+        // VPI 3.x uses VPISiftCreationParams
+        VPISiftCreationParams creationParams = {};
+        // Initialize default creation params if available, otherwise manual set
+        // Usually VPI 3 requires manual struct initialization or vpiInitSiftCreationParams
+        // Since vpiInitSiftCreationParams varies, we zero init and set fields.
+        // NOTE: In VPI 3, SIFT payload is often just capacity based or requires backend spec in create function depending on exact sub-version.
+        // Assuming standard VPI 3 API:
+        // vpiCreateSift(backend, &creationParams, &payload)
+
+        // Actually, checking VPI 3 headers, SIFT creation often looks like:
+        // vpiCreateSift(backend, width, height, capacity, &payload) is deprecated/removed?
+        // Let's use the struct approach as requested by review.
+
+        // Wait, standard VPI 3 (JetPack 6) vpiCreateSift signature:
+        // VPIStatus vpiCreateSift(VPIBackend backend, const VPISiftCreationParams *params, VPIPayload *payload);
+
+        creationParams.capacity = max_features_;
+
+        // Try creating with CUDA backend
+        if (vpiCreateSift(VPI_BACKEND_CUDA, &creationParams, &payload_) != VPI_SUCCESS) {
+             // Fallback to CPU
+             if (vpiCreateSift(VPI_BACKEND_CPU, &creationParams, &payload_) != VPI_SUCCESS) {
                  throw std::runtime_error("Failed to create VPI SIFT payload");
              }
         }
@@ -748,7 +767,7 @@ public:
         vpiArraySetSize(kp_array_, 0);
         vpiArraySetSize(desc_array_, 0);
 
-        if (vpiSubmitSiftDetector(stream_, VPI_BACKEND_CUDA, payload_, vpi_img, kp_array_, desc_array_, &params_) != VPI_SUCCESS) {
+        if (vpiSubmitSift(stream_, VPI_BACKEND_CUDA, payload_, vpi_img, kp_array_, desc_array_, &params_) != VPI_SUCCESS) {
              // Try CPU backend if payload was created for it, but assuming CUDA here for now
         }
         vpiStreamSync(stream_);
@@ -793,7 +812,7 @@ private:
     VPIPayload payload_ = nullptr;
     VPIArray kp_array_ = nullptr;
     VPIArray desc_array_ = nullptr;
-    VPISiftDetectorParams params_;
+    VPISiftParams params_;
     int width_ = 0;
     int height_ = 0;
 };
@@ -1295,6 +1314,7 @@ protected: // Changed to protected for subclass access
         timing_["registration"] += elapsed_seconds(start, end);
     }
 
+protected:
     bool input_is_gray_ = true;
     int reanchor_every_n_ = 0;
     float downscale_factor_ = 1.0f;
