@@ -15,10 +15,8 @@ This project implements a robust pipeline for detecting and tracking moving targ
 *   **OS:** Ubuntu 20.04 / 22.04 (JetPack 5.x or 6.x recommended).
 *   **Dependencies:**
     *   Python 3.8+
-    *   `numpy`
-    *   `opencv-contrib-python` (standard OpenCV 4.5+ with CUDA support is required for GPU features)
-    *   `tqdm`
-    *   `pybind11` (for building C++ extensions)
+    *   OpenCV with CUDA support (provided by JetPack via `python3-opencv`)
+    *   `numpy`, `tqdm`, `pybind11`
 
 ## Installation & Setup
 
@@ -28,30 +26,30 @@ This project implements a robust pipeline for detecting and tracking moving targ
     cd ATR-VMD
     ```
 
-2.  **Install Python dependencies:**
-    ```bash
-    pip install numpy opencv-contrib-python tqdm pybind11
-    ```
+2.  **Run the Jetson Setup Script (Recommended):**
 
-3.  **Build C++ Extensions (Critical for VPI SIFT):**
-
-    To enable the optimized VPI SIFT backend, you must compile the C++ modules on your Jetson device. The build script automatically detects NVIDIA VPI libraries.
+    We provide a single script to install all system dependencies, Python libraries, and build the optimized C++ extensions with VPI support.
 
     ```bash
-    python modules/setup_translation_gpu_cpp.py build_ext --inplace
+    chmod +x setup_jetson.sh
+    ./setup_jetson.sh
     ```
 
-    *   **On Jetson:** If VPI is found, the build log will show `Found NVIDIA VPI...` and compile with `-DENABLE_VPI`.
-    *   **On PC (No VPI):** The script will gracefully fall back to standard OpenCV implementations (CPU-based SIFT).
+    *This script performs the following:*
+    *   Installs `libopencv-dev` and `python3-opencv` via `apt` (ensuring hardware acceleration support).
+    *   Installs Python dependencies (`numpy`, `tqdm`, `pybind11`).
+    *   Builds the `translation_gpu_cpp` extension with NVIDIA VPI linked.
+
+    > **Note:** Do **not** install `opencv-python` or `opencv-contrib-python` via pip on the Jetson, as these wheels usually lack CUDA/VPI support.
 
 ## Usage
 
-### Running with VPI SIFT (Recommended for Jetson)
+### Running with VPI SIFT
 
-By default, the system is configured to use SIFT for homography registration. If you have built the extensions on a Jetson with VPI, it will automatically use the hardware-accelerated path.
+By default, the system is configured to use SIFT for homography registration. If you have run the setup script on a Jetson, it will automatically use the hardware-accelerated VPI path.
 
 ```bash
-python main.py --data-path /path/to/your/video.mp4 --out-dir ./results
+python3 main.py --data-path /path/to/your/video.mp4 --out-dir ./results
 ```
 
 **Key Arguments:**
@@ -72,7 +70,7 @@ You can tweak the algorithms in `main.py` by modifying the global variables at t
 **"Failed to create VPI context" error:**
 *   Ensure you are running on a Jetson device with JetPack installed.
 *   Verify VPI installation: `dpkg -l | grep vpi`
-*   Rebuild the extensions: `rm *.so && python modules/setup_translation_gpu_cpp.py build_ext --inplace`
+*   Rebuild the extensions: `./setup_jetson.sh`
 
 **Performance is slow:**
 *   Ensure `use_cuda = True` in `main.py`.

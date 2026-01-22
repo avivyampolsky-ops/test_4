@@ -802,7 +802,7 @@ private:
     VPIPayload payload_ = nullptr;
     VPIArray kp_array_ = nullptr;
     VPIArray desc_array_ = nullptr;
-    VPISiftDetectorParams params_;
+    VPISiftParams params_;
     int width_ = 0;
     int height_ = 0;
 };
