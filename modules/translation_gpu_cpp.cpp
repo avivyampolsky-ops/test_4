@@ -124,7 +124,7 @@ public:
         return py::make_tuple(mat_to_array(reg_cpu), dx, dy);
     }
 
-private:
+protected:
     cv::Mat ensure_mat(const py::array &array) const {
         py::array arr = py::array::ensure(array, py::array::c_style | py::array::forcecast);
         if (!arr) {
@@ -688,14 +688,7 @@ class VpiSiftImpl {
 public:
     VpiSiftImpl(int max_features = 500)
         : max_features_(max_features) {
-        // Create VPI context with CUDA backend (preferable on Jetson)
-        // If CUDA backend is not available, VPI_BACKEND_VIC or VPI_BACKEND_CPU can be used.
-        // For Jetson Orin, PVA/VIC/CUDA are available.
-        if (vpiContextCreate(0, &ctx_) != VPI_SUCCESS) {
-            throw std::runtime_error("Failed to create VPI context");
-        }
-        vpiContextSetCurrent(ctx_);
-
+        // Create VPI stream (VPI 3+ does not use explicit context)
         if (vpiStreamCreate(0, &stream_) != VPI_SUCCESS) {
             throw std::runtime_error("Failed to create VPI stream");
         }
@@ -711,7 +704,6 @@ public:
         if (kp_array_) vpiArrayDestroy(kp_array_);
         if (desc_array_) vpiArrayDestroy(desc_array_);
         if (stream_) vpiStreamDestroy(stream_);
-        if (ctx_) vpiContextDestroy(ctx_);
     }
 
     void init(int width, int height) {
@@ -797,7 +789,6 @@ public:
 
 private:
     int max_features_;
-    VPIContext ctx_ = nullptr;
     VPIStream stream_ = nullptr;
     VPIPayload payload_ = nullptr;
     VPIArray kp_array_ = nullptr;

@@ -1,0 +1,39 @@
+# Base image for JetPack 6 (L4T r36.3.0) which includes CUDA, cuDNN, TensorRT, and VPI
+# Ensure this matches your JetPack version (r36.x for JetPack 6)
+FROM nvcr.io/nvidia/l4t-jetpack:r36.3.0
+
+# Prevent interactive prompts during apt installs
+ENV DEBIAN_FRONTEND=noninteractive
+
+# 1. Install System Dependencies
+# We need python3-pip, cmake, and standard build tools.
+# OpenCV (with CUDA) is usually pre-installed in l4t-jetpack or available via apt.
+RUN apt-get update && apt-get install -y \
+    python3-pip \
+    python3-dev \
+    build-essential \
+    cmake \
+    libopencv-dev \
+    python3-opencv \
+    && rm -rf /var/lib/apt/lists/*
+
+# 2. Install Python Dependencies
+# Do NOT install opencv-python from pip to avoid conflicting with system OpenCV (which has CUDA/VPI)
+RUN pip3 install --no-cache-dir \
+    numpy \
+    tqdm \
+    pybind11 \
+    setuptools
+
+# 3. Setup Workspace
+WORKDIR /app
+COPY . /app
+
+# 4. Build C++ Extensions with VPI Support
+# The build script will auto-detect the VPI libraries present in the base image.
+RUN python3 modules/setup_translation_gpu_cpp.py build_ext --inplace
+
+# 5. Default Command
+# When the container starts, it will default to running the main script.
+# You can override this with arguments (e.g., --data-path ...)
+ENTRYPOINT ["python3", "main.py"]

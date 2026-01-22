@@ -26,9 +26,25 @@ This project implements a robust pipeline for detecting and tracking moving targ
     cd ATR-VMD
     ```
 
-2.  **Run the Jetson Setup Script (Recommended):**
+2.  **Option A: Run with Docker (Easiest & Recommended)**
 
-    We provide a single script to install all system dependencies, Python libraries, and build the optimized C++ extensions with VPI support.
+    This method isolates dependencies and uses the official NVIDIA L4T container.
+
+    ```bash
+    # 1. Allow the script to run
+    chmod +x docker_run.sh
+
+    # 2. Build and Run
+    # You can pass arguments directly to main.py through the script
+    ./docker_run.sh --data-path /app/data/my_video.mp4 --out-dir /app/results
+    ```
+
+    *   **Data:** Place your videos in the `./data` folder on your host machine. They will appear at `/app/data` inside the container.
+    *   **Results:** Output files will appear in the `./results` folder on your host machine.
+
+3.  **Option B: Native Setup on Jetson**
+
+    If you prefer running directly on the OS:
 
     ```bash
     chmod +x setup_jetson.sh
@@ -46,9 +62,10 @@ This project implements a robust pipeline for detecting and tracking moving targ
 
 ### Running with VPI SIFT
 
-By default, the system is configured to use SIFT for homography registration. If you have run the setup script on a Jetson, it will automatically use the hardware-accelerated VPI path.
+By default, the system is configured to use SIFT for homography registration. If you have run the setup script or use Docker on a Jetson, it will automatically use the hardware-accelerated VPI path.
 
 ```bash
+# If running natively:
 python3 main.py --data-path /path/to/your/video.mp4 --out-dir ./results
 ```
 
@@ -70,7 +87,7 @@ You can tweak the algorithms in `main.py` by modifying the global variables at t
 **"Failed to create VPI context" error:**
 *   Ensure you are running on a Jetson device with JetPack installed.
 *   Verify VPI installation: `dpkg -l | grep vpi`
-*   Rebuild the extensions: `./setup_jetson.sh`
+*   Rebuild the extensions: `./setup_jetson.sh` (or rebuild Docker).
 
 **Performance is slow:**
 *   Ensure `use_cuda = True` in `main.py`.
