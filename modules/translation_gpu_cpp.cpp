@@ -701,7 +701,7 @@ public:
         }
 
         // Initialize SIFT parameters
-        vpiInitSiftParams(&params_);
+        vpiInitSiftDetectorParams(&params_);
         // params_.maxFeatures is not in the struct in all versions, usually handled by output array size
         // But in VPI 2+, we often just set it via payload creation or output capacity.
     }
@@ -802,7 +802,7 @@ private:
     VPIPayload payload_ = nullptr;
     VPIArray kp_array_ = nullptr;
     VPIArray desc_array_ = nullptr;
-    VPISiftParams params_;
+    VPISiftDetectorParams params_;
     int width_ = 0;
     int height_ = 0;
 };
