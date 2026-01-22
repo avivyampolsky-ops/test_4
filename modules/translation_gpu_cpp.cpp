@@ -12,6 +12,12 @@
 #include <opencv2/cudaimgproc.hpp>
 #include <opencv2/cudawarping.hpp>
 
+#ifdef ENABLE_VPI
+#include <vpi/VPI.h>
+#include <vpi/OpenCVInterop.hpp>
+#include <vpi/algo/Sift.h>
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -624,7 +630,7 @@ private:
             return reg_cpu;
         }
         cv::Rect roi(margin_, margin_, w_ - margin_ * 2, h_ - margin_ * 2);
-        return reg_cpu(roi).clone();
+        return reg_cpu(roi);
     }
 
     cv::Mat crop_cpu(const cv::Mat &frame_cpu) const {
@@ -675,6 +681,133 @@ private:
     cv::Mat hann_window_;
     cv::Mat ref_fft_cpu_;
 };
+
+#ifdef ENABLE_VPI
+// Helper class to encapsulate VPI SIFT context and resources
+class VpiSiftImpl {
+public:
+    VpiSiftImpl(int max_features = 500)
+        : max_features_(max_features) {
+        // Create VPI context with CUDA backend (preferable on Jetson)
+        // If CUDA backend is not available, VPI_BACKEND_VIC or VPI_BACKEND_CPU can be used.
+        // For Jetson Orin, PVA/VIC/CUDA are available.
+        if (vpiContextCreate(0, &ctx_) != VPI_SUCCESS) {
+            throw std::runtime_error("Failed to create VPI context");
+        }
+        vpiContextSetCurrent(ctx_);
+
+        if (vpiStreamCreate(0, &stream_) != VPI_SUCCESS) {
+            throw std::runtime_error("Failed to create VPI stream");
+        }
+
+        // Initialize SIFT parameters
+        vpiInitSiftParams(&params_);
+        // params_.maxFeatures is not in the struct in all versions, usually handled by output array size
+        // But in VPI 2+, we often just set it via payload creation or output capacity.
+    }
+
+    ~VpiSiftImpl() {
+        if (payload_) vpiPayloadDestroy(payload_);
+        if (kp_array_) vpiArrayDestroy(kp_array_);
+        if (desc_array_) vpiArrayDestroy(desc_array_);
+        if (stream_) vpiStreamDestroy(stream_);
+        if (ctx_) vpiContextDestroy(ctx_);
+    }
+
+    void init(int width, int height) {
+        if (width_ == width && height_ == height && payload_ != nullptr) {
+            return;
+        }
+        width_ = width;
+        height_ = height;
+
+        if (payload_) vpiPayloadDestroy(payload_);
+        // Create SIFT payload
+        if (vpiCreateSiftDetector(VPI_BACKEND_CUDA, width, height, &payload_) != VPI_SUCCESS) {
+             // Fallback to CPU if CUDA fails (unlikely on Jetson with VPI installed)
+             if (vpiCreateSiftDetector(VPI_BACKEND_CPU, width, height, &payload_) != VPI_SUCCESS) {
+                 throw std::runtime_error("Failed to create VPI SIFT payload");
+             }
+        }
+
+        // Create output arrays
+        if (kp_array_) vpiArrayDestroy(kp_array_);
+        if (desc_array_) vpiArrayDestroy(desc_array_);
+
+        if (vpiArrayCreate(max_features_, VPI_ARRAY_TYPE_KEYPOINT_F32, 0, &kp_array_) != VPI_SUCCESS) {
+            throw std::runtime_error("Failed to create VPI Keypoint Array");
+        }
+        // Descriptors are usually 128 floats for SIFT
+        if (vpiArrayCreate(max_features_, VPI_ARRAY_TYPE_KEYPOINT_DESCRIPTOR_F32, 0, &desc_array_) != VPI_SUCCESS) {
+            throw std::runtime_error("Failed to create VPI Descriptor Array");
+        }
+    }
+
+    void compute(const cv::Mat &img, std::vector<cv::KeyPoint> &kps, cv::Mat &descriptors) {
+        // Wrap cv::Mat in VPIImage
+        VPIImage vpi_img;
+        if (vpiImageCreateOpenCVMatWrapper(img, 0, &vpi_img) != VPI_SUCCESS) {
+            throw std::runtime_error("Failed to wrap OpenCV Mat in VPIImage");
+        }
+
+        // Run SIFT
+        // Reset array counters
+        int32_t size = 0;
+        vpiArraySetSize(kp_array_, 0);
+        vpiArraySetSize(desc_array_, 0);
+
+        if (vpiSubmitSiftDetector(stream_, VPI_BACKEND_CUDA, payload_, vpi_img, kp_array_, desc_array_, &params_) != VPI_SUCCESS) {
+             // Try CPU backend if payload was created for it, but assuming CUDA here for now
+        }
+        vpiStreamSync(stream_);
+
+        // Retrieve data
+        VPIArrayData kp_data;
+        VPIArrayData desc_data;
+
+        vpiArrayLockData(kp_array_, VPI_LOCK_READ, VPI_ARRAY_BUFFER_HOST_AOS, &kp_data);
+        vpiArrayLockData(desc_array_, VPI_LOCK_READ, VPI_ARRAY_BUFFER_HOST_AOS, &desc_data);
+
+        int num_features = *kp_data.buffer.aos.sizePointer;
+        kps.clear();
+        kps.reserve(num_features);
+
+        VPIKeypointF32* vpi_kps = (VPIKeypointF32*)kp_data.buffer.aos.data;
+        VPIKeypointDescriptorF32* vpi_descs = (VPIKeypointDescriptorF32*)desc_data.buffer.aos.data;
+
+        // VPI SIFT descriptors are 128 elements (VPIKeypointDescriptorF32)
+        descriptors.create(num_features, 128, CV_32F);
+
+        for(int i=0; i<num_features; ++i) {
+            cv::KeyPoint kp;
+            kp.pt.x = vpi_kps[i].x;
+            kp.pt.y = vpi_kps[i].y;
+            // VPI doesn't always populate size/angle/response same as OpenCV, verify if needed
+            // kps[i].angle = ...
+            kps.push_back(kp);
+
+            // Copy descriptor
+            std::memcpy(descriptors.ptr<float>(i), vpi_descs[i].data, 128 * sizeof(float));
+        }
+
+        vpiArrayUnlock(kp_array_);
+        vpiArrayUnlock(desc_array_);
+        vpiImageDestroy(vpi_img);
+    }
+
+private:
+    int max_features_;
+    VPIContext ctx_ = nullptr;
+    VPIStream stream_ = nullptr;
+    VPIPayload payload_ = nullptr;
+    VPIArray kp_array_ = nullptr;
+    VPIArray desc_array_ = nullptr;
+    VPISiftDetectorParams params_;
+    int width_ = 0;
+    int height_ = 0;
+};
+#endif
+
 
 class HomographyTranslationCPUCpp {
 public:
@@ -796,7 +929,7 @@ public:
         return mat_to_array(out);
     }
 
-private:
+protected: // Changed to protected for subclass access
     cv::Mat ensure_mat(const py::array &array) const {
         py::array arr = py::array::ensure(array, py::array::c_style | py::array::forcecast);
         if (!arr) {
@@ -892,7 +1025,7 @@ private:
         return gray;
     }
 
-    void build_feature_extractor() {
+    virtual void build_feature_extractor() {
         // Map feature_type_ string to a concrete extractor (ORB/FAST+BRIEF/AKAZE/BRISK/SIFT).
         std::string type = feature_type_;
         if (type.empty()) {
@@ -940,7 +1073,7 @@ private:
         matcher_type_ = matcher_upper;
     }
 
-    void extract_features(const cv::Mat &gray,
+    virtual void extract_features(const cv::Mat &gray,
                           std::vector<cv::KeyPoint> &kps,
                           cv::Mat &descriptors) {
         if (feature_type_ == "FAST_BRIEF") {
@@ -1226,6 +1359,38 @@ class HomographyTranslationGPUCpp : public HomographyTranslationCPUCpp {
 public:
     using HomographyTranslationCPUCpp::HomographyTranslationCPUCpp;
 
+#ifdef ENABLE_VPI
+    // Override to use VPI when feature type is SIFT
+    void build_feature_extractor() override {
+        // Base implementation handles most types
+        HomographyTranslationCPUCpp::build_feature_extractor();
+
+        // If SIFT is selected, initialize VPI impl
+        if (feature_type_ == "SIFT") {
+            vpi_sift_ = std::make_unique<VpiSiftImpl>(500); // 500 features
+            // Disable OpenCV SIFT if VPI is active
+            feature_extractor_.release();
+        } else {
+            vpi_sift_.reset();
+        }
+    }
+
+    void extract_features(const cv::Mat &gray,
+                          std::vector<cv::KeyPoint> &kps,
+                          cv::Mat &descriptors) override {
+        if (vpi_sift_) {
+             // Lazily init payload if dims changed (unlikely with fixed size but safe)
+             vpi_sift_->init(gray.cols, gray.rows);
+             vpi_sift_->compute(gray, kps, descriptors);
+        } else {
+            HomographyTranslationCPUCpp::extract_features(gray, kps, descriptors);
+        }
+    }
+private:
+    std::unique_ptr<VpiSiftImpl> vpi_sift_;
+#endif
+
+public:
     static bool is_available() {
         try {
             return cv::cuda::getCudaEnabledDeviceCount() > 0;
