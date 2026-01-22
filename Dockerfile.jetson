@@ -25,14 +25,19 @@ RUN pip3 install --no-cache-dir \
     pybind11 \
     setuptools
 
-# 3. Setup Workspace
+# 3. Setup Workspace & Build Extensions (Cached Layer)
 WORKDIR /app
-COPY . /app
+
+# Copy only the necessary files for building the C++ extension first.
+# This prevents rebuilding the heavy C++ extension if you only change main.py or Python files later.
+COPY modules/ ./modules/
 
 # 4. Build C++ Extensions with VPI Support
-# The build script will auto-detect the VPI libraries present in the base image.
 RUN python3 modules/setup_translation_gpu_cpp.py build_ext --inplace
 
-# 5. Default Command
+# 5. Copy the rest of the application
+COPY . /app
+
+# 6. Default Command
 # Start a bash shell so the user can connect via VS Code or run commands manually.
 ENTRYPOINT ["/bin/bash"]
