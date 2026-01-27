@@ -51,7 +51,12 @@ This project implements a robust pipeline for detecting and tracking moving targ
     python3 main.py --data-path data/your_video.mp4 --out-dir results
     ```
 
-    **Using VS Code:**
+    **Using VS Code (Live Development):**
+    *   The script mounts your local code to `/app` inside the container.
+    *   **Edit on Host:** You can edit files (`main.py`, etc.) in VS Code on your Jetson, and changes appear instantly inside the container.
+    *   **Run in Container:** Use the container shell to run the updated code.
+
+    *Alternatively, attach fully:*
     *   Install the "Dev Containers" extension in VS Code.
     *   Run `./docker_run.sh` to start the container.
     *   In VS Code, select "Attach to Running Container" and choose `atr-vmd-jetson`.
