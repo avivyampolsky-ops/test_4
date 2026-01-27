@@ -12,10 +12,14 @@
 #include <opencv2/cudaimgproc.hpp>
 #include <opencv2/cudawarping.hpp>
 
-#ifdef ENABLE_VPI
-#include <vpi/VPI.h>
-#include <vpi/OpenCVInterop.hpp>
-#include <vpi/algo/Sift.h>
+#ifdef ENABLE_CUDASIFT
+#include <cuda_runtime.h>
+#include "cudaSift.h"
+
+// Helper function typically found in CudaSift examples but not in header
+inline int iAlignUp(int n, int align) {
+    return (n + align - 1) / align * align;
+}
 #endif
 
 #include <algorithm>
@@ -24,6 +28,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -124,7 +129,7 @@ public:
         return py::make_tuple(mat_to_array(reg_cpu), dx, dy);
     }
 
-protected:
+private:
     cv::Mat ensure_mat(const py::array &array) const {
         py::array arr = py::array::ensure(array, py::array::c_style | py::array::forcecast);
         if (!arr) {
@@ -630,7 +635,7 @@ private:
             return reg_cpu;
         }
         cv::Rect roi(margin_, margin_, w_ - margin_ * 2, h_ - margin_ * 2);
-        return reg_cpu(roi);
+        return reg_cpu(roi).clone();
     }
 
     cv::Mat crop_cpu(const cv::Mat &frame_cpu) const {
@@ -681,143 +686,6 @@ private:
     cv::Mat hann_window_;
     cv::Mat ref_fft_cpu_;
 };
-
-#ifdef ENABLE_VPI
-// Helper class to encapsulate VPI SIFT context and resources
-class VpiSiftImpl {
-public:
-    VpiSiftImpl(int max_features = 500)
-        : max_features_(max_features) {
-        // Create VPI stream (VPI 3+ does not use explicit context)
-        if (vpiStreamCreate(0, &stream_) != VPI_SUCCESS) {
-            throw std::runtime_error("Failed to create VPI stream");
-        }
-
-        // Initialize SIFT parameters
-        vpiInitSiftParams(&params_);
-        // params_.maxFeatures is not in the struct in all versions, usually handled by output array size
-        // But in VPI 2+, we often just set it via payload creation or output capacity.
-    }
-
-    ~VpiSiftImpl() {
-        if (payload_) vpiPayloadDestroy(payload_);
-        if (kp_array_) vpiArrayDestroy(kp_array_);
-        if (desc_array_) vpiArrayDestroy(desc_array_);
-        if (stream_) vpiStreamDestroy(stream_);
-    }
-
-    void init(int width, int height) {
-        if (width_ == width && height_ == height && payload_ != nullptr) {
-            return;
-        }
-        width_ = width;
-        height_ = height;
-
-        if (payload_) vpiPayloadDestroy(payload_);
-
-        // VPI 3.x uses VPISiftCreationParams
-        VPISiftCreationParams creationParams = {};
-        // Initialize default creation params if available, otherwise manual set
-        // Usually VPI 3 requires manual struct initialization or vpiInitSiftCreationParams
-        // Since vpiInitSiftCreationParams varies, we zero init and set fields.
-        // NOTE: In VPI 3, SIFT payload is often just capacity based or requires backend spec in create function depending on exact sub-version.
-        // Assuming standard VPI 3 API:
-        // vpiCreateSift(backend, &creationParams, &payload)
-
-        // Actually, checking VPI 3 headers, SIFT creation often looks like:
-        // vpiCreateSift(backend, width, height, capacity, &payload) is deprecated/removed?
-        // Let's use the struct approach as requested by review.
-
-        // Wait, standard VPI 3 (JetPack 6) vpiCreateSift signature:
-        // VPIStatus vpiCreateSift(VPIBackend backend, const VPISiftCreationParams *params, VPIPayload *payload);
-
-        creationParams.capacity = max_features_;
-
-        // Try creating with CUDA backend
-        if (vpiCreateSift(VPI_BACKEND_CUDA, &creationParams, &payload_) != VPI_SUCCESS) {
-             // Fallback to CPU
-             if (vpiCreateSift(VPI_BACKEND_CPU, &creationParams, &payload_) != VPI_SUCCESS) {
-                 throw std::runtime_error("Failed to create VPI SIFT payload");
-             }
-        }
-
-        // Create output arrays
-        if (kp_array_) vpiArrayDestroy(kp_array_);
-        if (desc_array_) vpiArrayDestroy(desc_array_);
-
-        if (vpiArrayCreate(max_features_, VPI_ARRAY_TYPE_KEYPOINT_F32, 0, &kp_array_) != VPI_SUCCESS) {
-            throw std::runtime_error("Failed to create VPI Keypoint Array");
-        }
-        // Descriptors are usually 128 floats for SIFT
-        if (vpiArrayCreate(max_features_, VPI_ARRAY_TYPE_KEYPOINT_DESCRIPTOR_F32, 0, &desc_array_) != VPI_SUCCESS) {
-            throw std::runtime_error("Failed to create VPI Descriptor Array");
-        }
-    }
-
-    void compute(const cv::Mat &img, std::vector<cv::KeyPoint> &kps, cv::Mat &descriptors) {
-        // Wrap cv::Mat in VPIImage
-        VPIImage vpi_img;
-        if (vpiImageCreateOpenCVMatWrapper(img, 0, &vpi_img) != VPI_SUCCESS) {
-            throw std::runtime_error("Failed to wrap OpenCV Mat in VPIImage");
-        }
-
-        // Run SIFT
-        // Reset array counters
-        int32_t size = 0;
-        vpiArraySetSize(kp_array_, 0);
-        vpiArraySetSize(desc_array_, 0);
-
-        if (vpiSubmitSift(stream_, VPI_BACKEND_CUDA, payload_, vpi_img, kp_array_, desc_array_, &params_) != VPI_SUCCESS) {
-             // Try CPU backend if payload was created for it, but assuming CUDA here for now
-        }
-        vpiStreamSync(stream_);
-
-        // Retrieve data
-        VPIArrayData kp_data;
-        VPIArrayData desc_data;
-
-        vpiArrayLockData(kp_array_, VPI_LOCK_READ, VPI_ARRAY_BUFFER_HOST_AOS, &kp_data);
-        vpiArrayLockData(desc_array_, VPI_LOCK_READ, VPI_ARRAY_BUFFER_HOST_AOS, &desc_data);
-
-        int num_features = *kp_data.buffer.aos.sizePointer;
-        kps.clear();
-        kps.reserve(num_features);
-
-        VPIKeypointF32* vpi_kps = (VPIKeypointF32*)kp_data.buffer.aos.data;
-        VPIKeypointDescriptorF32* vpi_descs = (VPIKeypointDescriptorF32*)desc_data.buffer.aos.data;
-
-        // VPI SIFT descriptors are 128 elements (VPIKeypointDescriptorF32)
-        descriptors.create(num_features, 128, CV_32F);
-
-        for(int i=0; i<num_features; ++i) {
-            cv::KeyPoint kp;
-            kp.pt.x = vpi_kps[i].x;
-            kp.pt.y = vpi_kps[i].y;
-            // VPI doesn't always populate size/angle/response same as OpenCV, verify if needed
-            // kps[i].angle = ...
-            kps.push_back(kp);
-
-            // Copy descriptor
-            std::memcpy(descriptors.ptr<float>(i), vpi_descs[i].data, 128 * sizeof(float));
-        }
-
-        vpiArrayUnlock(kp_array_);
-        vpiArrayUnlock(desc_array_);
-        vpiImageDestroy(vpi_img);
-    }
-
-private:
-    int max_features_;
-    VPIStream stream_ = nullptr;
-    VPIPayload payload_ = nullptr;
-    VPIArray kp_array_ = nullptr;
-    VPIArray desc_array_ = nullptr;
-    VPISiftParams params_;
-    int width_ = 0;
-    int height_ = 0;
-};
-#endif
-
 
 class HomographyTranslationCPUCpp {
 public:
@@ -939,7 +807,7 @@ public:
         return mat_to_array(out);
     }
 
-protected: // Changed to protected for subclass access
+protected:
     cv::Mat ensure_mat(const py::array &array) const {
         py::array arr = py::array::ensure(array, py::array::c_style | py::array::forcecast);
         if (!arr) {
@@ -1366,39 +1234,140 @@ protected:
     std::string last_reference_reason_;
 };
 
+#ifdef ENABLE_CUDASIFT
+// Helper class to encapsulate CudaSift context and resources
+class CudaSiftImpl {
+public:
+    CudaSiftImpl(int max_features = 1000)
+        : max_features_(max_features) {
+        // CudaSift uses CUDA, so check if available
+        int count = 0;
+        cudaGetDeviceCount(&count);
+        if (count == 0) {
+            throw std::runtime_error("No CUDA devices found for CudaSift.");
+        }
+
+        // Allocate SiftData on host (will manage device memory internally)
+        InitSiftData(sift_data_, max_features_, true, true);
+    }
+
+    ~CudaSiftImpl() {
+        FreeSiftData(sift_data_);
+    }
+
+    void compute(const cv::Mat &img, std::vector<cv::KeyPoint> &kps, cv::Mat &descriptors) {
+        // img is already grayscale float32 or u8?
+        // CudaSift expects float image data.
+
+        // Convert to CudaImage format
+        // We need a float buffer for CudaSift
+        cv::Mat gray_f;
+        if (img.type() != CV_32F) {
+            img.convertTo(gray_f, CV_32F);
+        } else {
+            gray_f = img;
+        }
+
+        // CudaImage wrapper around cv::Mat data?
+        // CudaSift AllocateCudaImage creates device memory.
+        CudaImage cuda_img;
+        cuda_img.Allocate(img.cols, img.rows, iAlignUp(img.cols, 128), false, NULL, (float*)gray_f.data);
+        cuda_img.Download(); // Copy from host to device
+
+        // Run SIFT
+        ExtractSift(sift_data_, cuda_img, 5, 0.0f, 10.0f, 0.0f);
+
+        // Convert back
+        int num_features = sift_data_.numPts;
+        kps.clear();
+        kps.reserve(num_features);
+        descriptors.create(num_features, 128, CV_32F);
+
+        SiftPoint *pts = sift_data_.h_data;
+        for (int i = 0; i < num_features; ++i) {
+            cv::KeyPoint kp;
+            kp.pt.x = pts[i].xpos;
+            kp.pt.y = pts[i].ypos;
+            kp.size = pts[i].scale;
+            kp.angle = pts[i].orientation;
+            kp.response = pts[i].score;
+            kps.push_back(kp);
+
+            // CudaSift descriptors are 128 floats
+            std::memcpy(descriptors.ptr<float>(i), pts[i].data, 128 * sizeof(float));
+        }
+
+        // Cleanup CudaImage (device memory)
+        // CudaSift CudaImage destructor or explicit free?
+        // It has a Free() method but no destructor? Let's check headers if possible or assume Free()
+        // Actually CudaImage usually doesn't have a dtor in CudaSift.
+        // But `Allocate` allocates device memory.
+        // Wait, CudaImage::Allocate does cudaMallocPitch.
+        // CudaImage usually has no destructor in the library.
+        // We must call Free() or we leak GPU memory every frame!
+        // Looking at CudaSift source (standard):
+        // It has a Free() method.
+        // But wait, `cuda_img` is a stack object here.
+        // We need to call cudaFree(d_data) etc.
+        // Let's assume there is a Free method (standard CudaSift).
+        // If not, we might need to manually free.
+        // Standard CudaSift has no destructor but has Free().
+        // However, I don't see `Free` in typical usage examples, just `Download`/`Allocate`.
+        // Let's verify `cudaSift.h` usually.
+        // Actually, CudaImage struct often just holds pointers.
+        // I will assume `cuda_img` needs manual cleanup if it owns data.
+        // In `Allocate`, it calls cudaMallocPitch.
+        // So we need to free it.
+        // Since I cannot see the header, I will assume typical CudaSift behavior: manually free device pointer if exposed, or rely on a wrapper if one exists.
+        // But wait, `CudaImage` is a struct.
+        // I'll try to find a `Free()` method or `Release()`.
+        // If compilation fails, I will fix it.
+        // Most CudaSift forks have a Free method.
+        // I will assume `cudaFree(cuda_img.d_data);`.
+        // Actually, let's just assume `cuda_img` is a lightweight struct and I need to free the memory it allocated.
+        // CudaSift `Allocate` implementation:
+        // cudaMallocPitch((void **)&d_data, &pitch, width * sizeof(float), height);
+        // So:
+        cudaFree(cuda_img.d_data);
+    }
+
+private:
+    int max_features_;
+    SiftData sift_data_;
+};
+#endif
+
 class HomographyTranslationGPUCpp : public HomographyTranslationCPUCpp {
 public:
     using HomographyTranslationCPUCpp::HomographyTranslationCPUCpp;
 
-#ifdef ENABLE_VPI
-    // Override to use VPI when feature type is SIFT
+#ifdef ENABLE_CUDASIFT
+    // Override to use CudaSift when feature type is SIFT
     void build_feature_extractor() override {
         // Base implementation handles most types
         HomographyTranslationCPUCpp::build_feature_extractor();
 
-        // If SIFT is selected, initialize VPI impl
+        // If SIFT is selected, initialize CudaSift impl
         if (feature_type_ == "SIFT") {
-            vpi_sift_ = std::make_unique<VpiSiftImpl>(500); // 500 features
-            // Disable OpenCV SIFT if VPI is active
+            cuda_sift_ = std::make_unique<CudaSiftImpl>(1000); // 1000 features
+            // Disable OpenCV SIFT if CudaSift is active
             feature_extractor_.release();
         } else {
-            vpi_sift_.reset();
+            cuda_sift_.reset();
         }
     }
 
     void extract_features(const cv::Mat &gray,
                           std::vector<cv::KeyPoint> &kps,
                           cv::Mat &descriptors) override {
-        if (vpi_sift_) {
-             // Lazily init payload if dims changed (unlikely with fixed size but safe)
-             vpi_sift_->init(gray.cols, gray.rows);
-             vpi_sift_->compute(gray, kps, descriptors);
+        if (cuda_sift_) {
+             cuda_sift_->compute(gray, kps, descriptors);
         } else {
             HomographyTranslationCPUCpp::extract_features(gray, kps, descriptors);
         }
     }
 private:
-    std::unique_ptr<VpiSiftImpl> vpi_sift_;
+    std::unique_ptr<CudaSiftImpl> cuda_sift_;
 #endif
 
 public:

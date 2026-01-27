@@ -92,55 +92,66 @@ for lib in required_opencv_libs:
     if lib not in existing_libs:
         opencv_flags["libraries"].append(lib)
 
-# --- NVIDIA VPI Configuration ---
-vpi_flags = {
+# --- CudaSift Configuration ---
+cudasift_flags = {
     "include_dirs": [],
     "library_dirs": [],
     "libraries": [],
     "extra_compile_args": [],
     "extra_link_args": [],
 }
-found_vpi = False
-for vpi_pkg in ["vpi3", "vpi2", "vpi"]:
-    flags = _pkg_config_flags(vpi_pkg)
-    if flags["include_dirs"] or flags["libraries"]:
-        print(f"Found NVIDIA VPI via pkg-config: {vpi_pkg}")
-        vpi_flags = flags
-        found_vpi = True
-        # Add define to enable VPI code paths
-        vpi_flags["extra_compile_args"].append("-DENABLE_VPI")
-        break
 
-if not found_vpi:
-    # Fallback check: look for /opt/nvidia/vpiX
-    # This is a heuristic if pkg-config is missing but libraries exist
-    vpi_candidates = sorted(Path("/opt/nvidia").glob("vpi*"), reverse=True)
-    for vpi_path in vpi_candidates:
-        inc = vpi_path / "include"
-        lib = vpi_path / "lib64"
-        if inc.exists() and lib.exists():
-            print(f"Found NVIDIA VPI at: {vpi_path}")
-            vpi_flags["include_dirs"].append(str(inc))
-            vpi_flags["library_dirs"].append(str(lib))
-            vpi_flags["libraries"].append("nvvpi")
-            vpi_flags["extra_link_args"].append(f"-Wl,-rpath,{lib}")
-            vpi_flags["extra_compile_args"].append("-DENABLE_VPI")
-            found_vpi = True
-            break
+# Robust source file detection:
+# If running as 'setup.py' from root (Docker), sources are in 'modules/'.
+# If running in-place from 'modules/', sources are in current dir.
+base_path = Path(__file__).parent
+source_prefix = base_path
+if not (base_path / "translation_gpu_cpp.cpp").exists():
+    # Maybe we are at root and sources are in modules/
+    if (base_path / "modules" / "translation_gpu_cpp.cpp").exists():
+        source_prefix = base_path / "modules"
 
-if not found_vpi:
-    print("NVIDIA VPI not found. Building without VPI support.")
+# Look for CudaSift in extern/CudaSift (relative to project root)
+# If setup.py is in modules/, root is parent. If setup.py is in root, root is current.
+project_root = Path(__file__).parent
+if (project_root / "modules").exists(): # We are likely at root
+    pass
+elif (project_root.parent / "modules").exists(): # We are likely in modules/
+    project_root = project_root.parent
 
-# Combine flags for translation module (needs VPI)
+cudasift_root = project_root / "extern" / "CudaSift"
+if (cudasift_root / "cudaSift.h").exists():
+    print(f"Found CudaSift at: {cudasift_root}")
+    cudasift_flags["include_dirs"].append(str(cudasift_root))
+    cudasift_flags["library_dirs"].append(str(cudasift_root))
+    cudasift_flags["libraries"].append("cudaSift")
+    # Need cudart for CudaSift
+    cudasift_flags["libraries"].append("cudart")
+    # Enable CudaSift path
+    cudasift_flags["extra_compile_args"].append("-DENABLE_CUDASIFT")
+
+    # Add CUDA includes (standard L4T/Jetson location)
+    cuda_inc = Path("/usr/local/cuda/include")
+    if cuda_inc.exists():
+        cudasift_flags["include_dirs"].append(str(cuda_inc))
+
+    cuda_lib = Path("/usr/local/cuda/lib64")
+    if cuda_lib.exists():
+        cudasift_flags["library_dirs"].append(str(cuda_lib))
+        cudasift_flags["extra_link_args"].append(f"-Wl,-rpath,{cuda_lib}")
+else:
+    print("CudaSift not found in extern/CudaSift. Building without GPU SIFT support.")
+
+# Combine flags for translation module
 translation_flags = {
-    "include_dirs": opencv_flags["include_dirs"] + vpi_flags["include_dirs"],
-    "library_dirs": opencv_flags["library_dirs"] + vpi_flags["library_dirs"],
-    "libraries": opencv_flags["libraries"] + vpi_flags["libraries"],
-    "extra_compile_args": opencv_flags["extra_compile_args"] + vpi_flags["extra_compile_args"],
-    "extra_link_args": opencv_flags["extra_link_args"] + vpi_flags["extra_link_args"],
+    "include_dirs": opencv_flags["include_dirs"] + cudasift_flags["include_dirs"],
+    "library_dirs": opencv_flags["library_dirs"] + cudasift_flags["library_dirs"],
+    "libraries": opencv_flags["libraries"] + cudasift_flags["libraries"],
+    "extra_compile_args": opencv_flags["extra_compile_args"] + cudasift_flags["extra_compile_args"],
+    "extra_link_args": opencv_flags["extra_link_args"] + cudasift_flags["extra_link_args"],
 }
 
-# Remove duplicates while preserving order
+# Remove duplicates
 def _dedupe(seq):
     seen = set()
     return [x for x in seq if not (x in seen or seen.add(x))]
@@ -149,10 +160,19 @@ for k in translation_flags:
     translation_flags[k] = _dedupe(translation_flags[k])
 
 
+# IMPORTANT: When running 'pip install .' from root (using this as setup.py via copy in Docker),
+# or running 'python setup_translation_gpu_cpp.py build_ext --inplace',
+# we want the modules to be Importable as 'modules._translation_gpu_cpp' OR just '_translation_gpu_cpp'
+# depending on how the python code imports it.
+# The python code uses: 'from ._translation_gpu_cpp import ...' inside 'modules/' package.
+# If built inplace, the .so file sits next to the python file, so 'import _translation_gpu_cpp' works relative.
+# If installed via pip, it needs to be part of the 'modules' package to be importable as 'modules._translation_gpu_cpp'.
+# To fix the package structure for global install, we define the package name.
+
 ext_modules = [
     Pybind11Extension(
-        "_translation_gpu_cpp",
-        [str(Path(__file__).parent / "translation_gpu_cpp.cpp")],
+        "modules._translation_gpu_cpp",
+        [str(source_prefix / "translation_gpu_cpp.cpp")],
         include_dirs=translation_flags["include_dirs"],
         library_dirs=translation_flags["library_dirs"],
         libraries=translation_flags["libraries"],
@@ -161,8 +181,8 @@ ext_modules = [
         cxx_std=17,
     ),
     Pybind11Extension(
-        "_detector_cpp",
-        [str(Path(__file__).parent / "detector_cpp.cpp")],
+        "modules._detector_cpp",
+        [str(source_prefix / "detector_cpp.cpp")],
         include_dirs=opencv_flags["include_dirs"],
         library_dirs=opencv_flags["library_dirs"],
         libraries=opencv_flags["libraries"],
@@ -171,8 +191,8 @@ ext_modules = [
         cxx_std=17,
     ),
     Pybind11Extension(
-        "_register_detect_cpp",
-        [str(Path(__file__).parent / "register_detect_cpp.cpp")],
+        "modules._register_detect_cpp",
+        [str(source_prefix / "register_detect_cpp.cpp")],
         include_dirs=opencv_flags["include_dirs"],
         library_dirs=opencv_flags["library_dirs"],
         libraries=opencv_flags["libraries"],
@@ -183,8 +203,9 @@ ext_modules = [
 ]
 
 setup(
-    name="translation_gpu_cpp",
+    name="atr_vmd_modules",
     version="0.0.0",
+    packages=["modules"],
     ext_modules=ext_modules,
     cmdclass={"build_ext": build_ext},
 )

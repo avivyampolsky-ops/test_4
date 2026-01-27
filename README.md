@@ -5,18 +5,19 @@ This project implements a robust pipeline for detecting and tracking moving targ
 ## Features
 
 *   **Moving Camera Support:** Stabilizes video feeds using feature-based registration (Homography or Direct Translation).
-*   **Optimized for Jetson:** Includes hardware-accelerated SIFT implementation using **NVIDIA VPI** (Vision Programming Interface).
+*   **Optimized for Jetson:** Includes hardware-accelerated SIFT implementation using **CudaSift**.
 *   **Robust Tracking:** Uses Kalman Filtering with IoU matching to track objects through occlusions and motion.
 *   **Modular Design:** Separate modules for registration, detection, and tracking.
 
 ## Requirements
 
-*   **Hardware:** NVIDIA Jetson Orin NX (recommended for VPI support) or standard x86_64 PC with NVIDIA GPU.
+*   **Hardware:** NVIDIA Jetson Orin NX (recommended for GPU support) or standard x86_64 PC with NVIDIA GPU.
 *   **OS:** Ubuntu 20.04 / 22.04 (JetPack 5.x or 6.x recommended).
 *   **Dependencies:**
     *   Python 3.8+
     *   OpenCV with CUDA support (provided by JetPack via `python3-opencv`)
     *   `numpy`, `tqdm`, `pybind11`
+    *   `cuda-toolkit` (for CudaSift)
 
 ## Installation & Setup
 
@@ -39,7 +40,7 @@ This project implements a robust pipeline for detecting and tracking moving targ
     ```
 
     **This will:**
-    *   Build the image with all dependencies and VPI support.
+    *   Build the image with all dependencies and CudaSift support.
     *   Mount your current source code directory to `/app`.
     *   Mount `./data` and `./results` for file access.
     *   Drop you into a `bash` shell inside the container.
@@ -67,15 +68,16 @@ This project implements a robust pipeline for detecting and tracking moving targ
     *This script performs the following:*
     *   Installs `libopencv-dev` and `python3-opencv` via `apt` (ensuring hardware acceleration support).
     *   Installs Python dependencies (`numpy`, `tqdm`, `pybind11`).
-    *   Builds the `translation_gpu_cpp` extension with NVIDIA VPI linked.
+    *   Clones and builds `CudaSift` locally.
+    *   Builds the `translation_gpu_cpp` extension with CudaSift linked.
 
-    > **Note:** Do **not** install `opencv-python` or `opencv-contrib-python` via pip on the Jetson, as these wheels usually lack CUDA/VPI support.
+    > **Note:** Do **not** install `opencv-python` or `opencv-contrib-python` via pip on the Jetson, as these wheels usually lack CUDA support.
 
 ## Usage
 
-### Running with VPI SIFT
+### Running with CudaSift
 
-By default, the system is configured to use SIFT for homography registration. If you have run the setup script or use Docker on a Jetson, it will automatically use the hardware-accelerated VPI path.
+By default, the system is configured to use SIFT for homography registration. If you have run the setup script or use Docker on a Jetson, it will automatically use the hardware-accelerated CudaSift path.
 
 ```bash
 # Example command inside Docker or Native:
@@ -91,15 +93,15 @@ python3 main.py --data-path /app/data/my_video.mp4 --out-dir /app/results
 
 You can tweak the algorithms in `main.py` by modifying the global variables at the top of the file:
 
-*   **`feature_extractor`**: Set to `FeatureExtractorType.SIFT` for best accuracy/performance on Jetson (requires VPI build).
+*   **`feature_extractor`**: Set to `FeatureExtractorType.SIFT` for best accuracy/performance on Jetson (requires CudaSift build).
 *   **`registration_mode`**: `"homography"` (slower, more robust) or `"translation"` (faster, simpler).
 *   **`use_cuda`**: Set to `True` to enable GPU paths.
 
 ## Troubleshooting
 
-**"Failed to create VPI context" error:**
+**"No CUDA devices found" error:**
 *   Ensure you are running on a Jetson device with JetPack installed.
-*   Verify VPI installation: `dpkg -l | grep vpi`
+*   Verify GPU access: `nvidia-smi` (or `jtop` on Jetson).
 *   Rebuild the extensions: `./setup_jetson.sh` (or rebuild Docker).
 
 **Performance is slow:**

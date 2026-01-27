@@ -15,25 +15,38 @@ RUN apt-get update && apt-get install -y \
     cmake \
     libopencv-dev \
     python3-opencv \
+    git \
     && rm -rf /var/lib/apt/lists/*
 
 # 2. Install Python Dependencies
 # Do NOT install opencv-python from pip to avoid conflicting with system OpenCV (which has CUDA/VPI)
-RUN pip3 install --no-cache-dir \
+# Use --break-system-packages for Ubuntu 22.04 inside Docker if necessary, though container pip is often less strict.
+# But for safety on JetPack 6 base, we add it.
+RUN pip3 install --no-cache-dir --break-system-packages \
     numpy \
     tqdm \
     pybind11 \
     setuptools
 
-# 3. Setup Workspace & Build Extensions (Cached Layer)
+# 3. Setup Workspace & Build CudaSift (Cached Layer)
 WORKDIR /app
 
-# Copy only the necessary files for building the C++ extension first.
-# This prevents rebuilding the heavy C++ extension if you only change main.py or Python files later.
+# Clone and build CudaSift first so it's cached
+# Build with -fPIC for shared object linking
+RUN mkdir -p extern && cd extern && \
+    git clone https://github.com/Celebrandil/CudaSift.git && \
+    cd CudaSift && \
+    cmake . -DCMAKE_CUDA_ARCHITECTURES="native" -DCMAKE_POSITION_INDEPENDENT_CODE=ON && \
+    make -j$(nproc)
+
+# Copy module sources for extension build
 COPY modules/ ./modules/
 
-# 4. Build C++ Extensions with VPI Support
-RUN python3 modules/setup_translation_gpu_cpp.py build_ext --inplace
+# 4. Build C++ Extensions with CudaSift Support
+# We install the package globally so that when the host directory is mounted
+# to /app at runtime, the compiled extensions (in site-packages) are still available.
+COPY modules/setup_translation_gpu_cpp.py ./setup.py
+RUN pip3 install . --verbose
 
 # 5. Copy the rest of the application
 COPY . /app
