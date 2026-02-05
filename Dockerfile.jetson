@@ -1,0 +1,56 @@
+# Base image for JetPack 6 (L4T r36.3.0) which includes CUDA, cuDNN, TensorRT, and VPI
+# Ensure this matches your JetPack version (r36.x for JetPack 6)
+FROM nvcr.io/nvidia/l4t-jetpack:r36.3.0
+
+# Prevent interactive prompts during apt installs
+ENV DEBIAN_FRONTEND=noninteractive
+
+# 1. Install System Dependencies
+# We need python3-pip, cmake, and standard build tools.
+# OpenCV (with CUDA) is usually pre-installed in l4t-jetpack or available via apt.
+RUN apt-get update && apt-get install -y \
+    python3-pip \
+    python3-dev \
+    build-essential \
+    cmake \
+    libopencv-dev \
+    python3-opencv \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
+# 2. Install Python Dependencies
+# Do NOT install opencv-python from pip to avoid conflicting with system OpenCV (which has CUDA/VPI)
+# Use --break-system-packages for Ubuntu 22.04 inside Docker if necessary, though container pip is often less strict.
+# But for safety on JetPack 6 base, we add it.
+RUN pip3 install --no-cache-dir --break-system-packages \
+    numpy \
+    tqdm \
+    pybind11 \
+    setuptools
+
+# 3. Setup Workspace & Build CudaSift (Cached Layer)
+WORKDIR /app
+
+# Clone and build CudaSift first so it's cached
+# Build with -fPIC for shared object linking
+RUN mkdir -p extern && cd extern && \
+    git clone https://github.com/Celebrandil/CudaSift.git && \
+    cd CudaSift && \
+    cmake . -DCMAKE_CUDA_ARCHITECTURES="native" -DCMAKE_POSITION_INDEPENDENT_CODE=ON && \
+    make -j$(nproc)
+
+# Copy module sources for extension build
+COPY modules/ ./modules/
+
+# 4. Build C++ Extensions with CudaSift Support
+# We install the package globally so that when the host directory is mounted
+# to /app at runtime, the compiled extensions (in site-packages) are still available.
+COPY modules/setup_translation_gpu_cpp.py ./setup.py
+RUN pip3 install . --verbose
+
+# 5. Copy the rest of the application
+COPY . /app
+
+# 6. Default Command
+# Start a bash shell so the user can connect via VS Code or run commands manually.
+ENTRYPOINT ["/bin/bash"]

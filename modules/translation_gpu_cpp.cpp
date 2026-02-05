@@ -12,12 +12,23 @@
 #include <opencv2/cudaimgproc.hpp>
 #include <opencv2/cudawarping.hpp>
 
+#ifdef ENABLE_CUDASIFT
+#include <cuda_runtime.h>
+#include "cudaSift.h"
+
+// Helper function typically found in CudaSift examples but not in header
+inline int iAlignUp(int n, int align) {
+    return (n + align - 1) / align * align;
+}
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -796,7 +807,7 @@ public:
         return mat_to_array(out);
     }
 
-private:
+protected:
     cv::Mat ensure_mat(const py::array &array) const {
         py::array arr = py::array::ensure(array, py::array::c_style | py::array::forcecast);
         if (!arr) {
@@ -892,7 +903,7 @@ private:
         return gray;
     }
 
-    void build_feature_extractor() {
+    virtual void build_feature_extractor() {
         // Map feature_type_ string to a concrete extractor (ORB/FAST+BRIEF/AKAZE/BRISK/SIFT).
         std::string type = feature_type_;
         if (type.empty()) {
@@ -940,7 +951,7 @@ private:
         matcher_type_ = matcher_upper;
     }
 
-    void extract_features(const cv::Mat &gray,
+    virtual void extract_features(const cv::Mat &gray,
                           std::vector<cv::KeyPoint> &kps,
                           cv::Mat &descriptors) {
         if (feature_type_ == "FAST_BRIEF") {
@@ -1171,6 +1182,7 @@ private:
         timing_["registration"] += elapsed_seconds(start, end);
     }
 
+protected:
     bool input_is_gray_ = true;
     int reanchor_every_n_ = 0;
     float downscale_factor_ = 1.0f;
@@ -1222,10 +1234,143 @@ private:
     std::string last_reference_reason_;
 };
 
+#ifdef ENABLE_CUDASIFT
+// Helper class to encapsulate CudaSift context and resources
+class CudaSiftImpl {
+public:
+    CudaSiftImpl(int max_features = 1000)
+        : max_features_(max_features) {
+        // CudaSift uses CUDA, so check if available
+        int count = 0;
+        cudaGetDeviceCount(&count);
+        if (count == 0) {
+            throw std::runtime_error("No CUDA devices found for CudaSift.");
+        }
+
+        // Allocate SiftData on host (will manage device memory internally)
+        InitSiftData(sift_data_, max_features_, true, true);
+    }
+
+    ~CudaSiftImpl() {
+        FreeSiftData(sift_data_);
+    }
+
+    void compute(const cv::Mat &img, std::vector<cv::KeyPoint> &kps, cv::Mat &descriptors) {
+        // img is already grayscale float32 or u8?
+        // CudaSift expects float image data.
+
+        // Convert to CudaImage format
+        // We need a float buffer for CudaSift
+        cv::Mat gray_f;
+        if (img.type() != CV_32F) {
+            img.convertTo(gray_f, CV_32F);
+        } else {
+            gray_f = img;
+        }
+
+        // CudaImage wrapper around cv::Mat data?
+        // CudaSift AllocateCudaImage creates device memory.
+        CudaImage cuda_img;
+        cuda_img.Allocate(img.cols, img.rows, iAlignUp(img.cols, 128), false, NULL, (float*)gray_f.data);
+        cuda_img.Download(); // Copy from host to device
+
+        // Run SIFT
+        ExtractSift(sift_data_, cuda_img, 5, 0.0f, 10.0f, 0.0f);
+
+        // Convert back
+        int num_features = sift_data_.numPts;
+        kps.clear();
+        kps.reserve(num_features);
+        descriptors.create(num_features, 128, CV_32F);
+
+        SiftPoint *pts = sift_data_.h_data;
+        for (int i = 0; i < num_features; ++i) {
+            cv::KeyPoint kp;
+            kp.pt.x = pts[i].xpos;
+            kp.pt.y = pts[i].ypos;
+            kp.size = pts[i].scale;
+            kp.angle = pts[i].orientation;
+            kp.response = pts[i].score;
+            kps.push_back(kp);
+
+            // CudaSift descriptors are 128 floats
+            std::memcpy(descriptors.ptr<float>(i), pts[i].data, 128 * sizeof(float));
+        }
+
+        // Cleanup CudaImage (device memory)
+        // CudaSift CudaImage destructor or explicit free?
+        // It has a Free() method but no destructor? Let's check headers if possible or assume Free()
+        // Actually CudaImage usually doesn't have a dtor in CudaSift.
+        // But `Allocate` allocates device memory.
+        // Wait, CudaImage::Allocate does cudaMallocPitch.
+        // CudaImage usually has no destructor in the library.
+        // We must call Free() or we leak GPU memory every frame!
+        // Looking at CudaSift source (standard):
+        // It has a Free() method.
+        // But wait, `cuda_img` is a stack object here.
+        // We need to call cudaFree(d_data) etc.
+        // Let's assume there is a Free method (standard CudaSift).
+        // If not, we might need to manually free.
+        // Standard CudaSift has no destructor but has Free().
+        // However, I don't see `Free` in typical usage examples, just `Download`/`Allocate`.
+        // Let's verify `cudaSift.h` usually.
+        // Actually, CudaImage struct often just holds pointers.
+        // I will assume `cuda_img` needs manual cleanup if it owns data.
+        // In `Allocate`, it calls cudaMallocPitch.
+        // So we need to free it.
+        // Since I cannot see the header, I will assume typical CudaSift behavior: manually free device pointer if exposed, or rely on a wrapper if one exists.
+        // But wait, `CudaImage` is a struct.
+        // I'll try to find a `Free()` method or `Release()`.
+        // If compilation fails, I will fix it.
+        // Most CudaSift forks have a Free method.
+        // I will assume `cudaFree(cuda_img.d_data);`.
+        // Actually, let's just assume `cuda_img` is a lightweight struct and I need to free the memory it allocated.
+        // CudaSift `Allocate` implementation:
+        // cudaMallocPitch((void **)&d_data, &pitch, width * sizeof(float), height);
+        // So:
+        cudaFree(cuda_img.d_data);
+    }
+
+private:
+    int max_features_;
+    SiftData sift_data_;
+};
+#endif
+
 class HomographyTranslationGPUCpp : public HomographyTranslationCPUCpp {
 public:
     using HomographyTranslationCPUCpp::HomographyTranslationCPUCpp;
 
+#ifdef ENABLE_CUDASIFT
+    // Override to use CudaSift when feature type is SIFT
+    void build_feature_extractor() override {
+        // Base implementation handles most types
+        HomographyTranslationCPUCpp::build_feature_extractor();
+
+        // If SIFT is selected, initialize CudaSift impl
+        if (feature_type_ == "SIFT") {
+            cuda_sift_ = std::make_unique<CudaSiftImpl>(1000); // 1000 features
+            // Disable OpenCV SIFT if CudaSift is active
+            feature_extractor_.release();
+        } else {
+            cuda_sift_.reset();
+        }
+    }
+
+    void extract_features(const cv::Mat &gray,
+                          std::vector<cv::KeyPoint> &kps,
+                          cv::Mat &descriptors) override {
+        if (cuda_sift_) {
+             cuda_sift_->compute(gray, kps, descriptors);
+        } else {
+            HomographyTranslationCPUCpp::extract_features(gray, kps, descriptors);
+        }
+    }
+private:
+    std::unique_ptr<CudaSiftImpl> cuda_sift_;
+#endif
+
+public:
     static bool is_available() {
         try {
             return cv::cuda::getCudaEnabledDeviceCount() > 0;

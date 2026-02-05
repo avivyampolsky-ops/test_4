@@ -31,7 +31,7 @@ overlap_threshold = 0.5
 drop_detections_during_boost = True
 registration_mode = "homography"  # "homography" or "translation"
 # If using homography:
-feature_extractor = FeatureExtractorType.FAST_BRIEF
+feature_extractor = FeatureExtractorType.SIFT
 matcher = MatcherType.KNN
 knn_ratio = 0.7
 ransac_reproj_threshold = 5.0
